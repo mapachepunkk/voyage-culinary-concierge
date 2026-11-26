@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from .agent import root_agent
 from .config import CONFIG
 from .observability import METRICS, SPAN_BUFFER, setup_observability
+from .routing import ROUTER
 
 setup_observability()
 
@@ -74,6 +75,7 @@ async def metrics_snapshot() -> dict[str, Any]:
     return {
         "service": CONFIG.otel_service_name,
         "version": CONFIG.app_version,
+        "model_routing": ROUTER.routing_table(),
         "metrics": METRICS.snapshot(),
         "recent_spans": SPAN_BUFFER.get_recent_spans()[-25:],
     }

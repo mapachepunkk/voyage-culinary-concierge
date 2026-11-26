@@ -27,9 +27,24 @@ def install_adk_shim_if_needed() -> bool:
         escalate: bool = False
 
     @dataclass
+    class FakeToolConfirmation:
+        confirmed: bool = False
+        payload: dict[str, Any] | None = None
+
+    @dataclass
     class FakeToolContext:
         state: dict[str, Any] = field(default_factory=dict)
         actions: EventActions = field(default_factory=EventActions)
+        tool_confirmation: FakeToolConfirmation | None = None
+        requested_confirmation: dict[str, Any] | None = None
+
+        def request_confirmation(
+            self,
+            *,
+            hint: str = "",
+            payload: dict[str, Any] | None = None,
+        ) -> None:
+            self.requested_confirmation = {"hint": hint, "payload": payload}
 
     @dataclass
     class FakeCallbackContext:
@@ -44,6 +59,15 @@ def install_adk_shim_if_needed() -> bool:
     @dataclass
     class BaseTool:
         name: str = "fake_tool"
+
+    @dataclass
+    class FunctionTool(BaseTool):
+        func: Any = None
+        require_confirmation: Any = False
+        name: str = field(init=False)
+
+        def __post_init__(self) -> None:
+            self.name = getattr(self.func, "__name__", "function_tool")
 
     @dataclass
     class AgentTool(BaseTool):
@@ -157,8 +181,15 @@ def install_adk_shim_if_needed() -> bool:
     _register("google.adk.models", LlmRequest=LlmRequest, LlmResponse=LlmResponse)
     _register("google.adk.models.llm_request", LlmRequest=LlmRequest)
     _register("google.adk.models.llm_response", LlmResponse=LlmResponse)
-    _register("google.adk.tools", load_memory=load_memory, AgentTool=AgentTool, BaseTool=BaseTool)
+    _register(
+        "google.adk.tools",
+        load_memory=load_memory,
+        AgentTool=AgentTool,
+        BaseTool=BaseTool,
+        FunctionTool=FunctionTool,
+    )
     _register("google.adk.tools.base_tool", BaseTool=BaseTool)
+    _register("google.adk.tools.function_tool", FunctionTool=FunctionTool)
     _register("google.adk.tools.tool_context", ToolContext=FakeToolContext)
     _register("google.adk.tools.agent_tool", AgentTool=AgentTool)
     _register("google.adk.sessions", InMemorySessionService=InMemorySessionService)

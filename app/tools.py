@@ -1,4 +1,4 @@
-"""Domain tools for travel lookup, vegetarian/high-protein meal planning, and budgeting."""
+"""Domain tools for travel lookup, vegetarian/high-protein meal planning, budgeting, and HITL holds."""
 
 from __future__ import annotations
 
@@ -6,13 +6,14 @@ from typing import Any
 
 from google.adk.tools.tool_context import ToolContext
 
+from .config import CONFIG
 from .memory import (
     USER_DIETARY_KEY,
     USER_PROTEIN_GOAL_KEY,
     get_user_profile_snapshot,
     update_user_profile_state,
 )
-from .observability import trace_span
+from .observability import METRICS, trace_span
 from .synthetic_data import SYNTHETIC_DESTINATIONS, resolve_city_key
 
 
@@ -83,6 +84,7 @@ def get_concierge_preferences(tool_context: ToolContext) -> dict[str, Any]:
                 "supported_synthetic_cities": [
                     record["city"] for record in SYNTHETIC_DESTINATIONS.values()
                 ],
+                "active_itinerary_hold": tool_context.state.get("active_itinerary_hold"),
             },
         }
 
@@ -217,10 +219,6 @@ def curate_meal_and_dining_plan(
     tool_context: ToolContext,
 ) -> dict[str, Any]:
     """Build a healthy daily dining and grocery plan that hits vegetarian protein goals.
-
-    Combines `dietary_restrictions` with saved `user:dietary_restrictions` and pairs
-    local whole-food dining spots with kitchenette grocery staples to meet
-    `user:daily_protein_goal_g`.
 
     Args:
         city: Destination city ('Kyoto', 'Lisbon', or 'Oaxaca').
@@ -409,4 +407,109 @@ def approve_itinerary(
                 "total_estimated_usd": round(total_estimated_usd, 2),
                 "approval_summary": approval_summary,
             },
+        }
+
+
+def requires_human_booking_approval(
+    destination: str,
+    flight_id: str,
+    hotel_id: str,
+    nights: int,
+    total_estimated_usd: float,
+) -> bool:
+    """Predicate for ADK `FunctionTool(require_confirmation=...)` HITL gate.
+
+    Always pauses for human confirmation before placing a reservation hold when total
+    spend reaches the configured HITL threshold or spans 3+ nights.
+    """
+    return total_estimated_usd >= CONFIG.hitl_budget_threshold_usd or nights >= 3
+
+
+def reserve_itinerary_hold(
+    destination: str,
+    flight_id: str,
+    hotel_id: str,
+    nights: int,
+    total_estimated_usd: float,
+    tool_context: ToolContext,
+) -> dict[str, Any]:
+    """Place a synthetic 24-hour reservation hold after explicit Human-in-the-Loop approval.
+
+    Uses ADK's runtime confirmation hook (`tool_context.request_confirmation` /
+    `tool_context.tool_confirmation`) so no flight or lodging hold is committed
+    without human sign-off.
+
+    Args:
+        destination: Destination city ('Kyoto', 'Lisbon', or 'Oaxaca').
+        flight_id: Selected synthetic flight identifier (e.g. 'SYN-LS-219').
+        hotel_id: Selected synthetic hotel identifier (e.g. 'STAY-LS-02').
+        nights: Number of nights to hold.
+        total_estimated_usd: Total estimated trip spend in USD.
+        tool_context: ADK ToolContext injected automatically by the runtime.
+
+    Returns:
+        Pending confirmation prompt, confirmed hold record, or user cancellation status.
+    """
+    with trace_span(
+        "tool.reserve_itinerary_hold",
+        {"destination": destination, "total_estimated_usd": total_estimated_usd},
+    ):
+        confirmation = getattr(tool_context, "tool_confirmation", None)
+
+        if confirmation is None:
+            request_fn = getattr(tool_context, "request_confirmation", None)
+            hint = (
+                f"Please confirm placing a 24h synthetic hold for {nights} nights in "
+                f"{destination} (flight {flight_id}, stay {hotel_id}) totaling "
+                f"${total_estimated_usd:.2f} USD."
+            )
+            if callable(request_fn):
+                request_fn(
+                    hint=hint,
+                    payload={
+                        "destination": destination,
+                        "flight_id": flight_id,
+                        "hotel_id": hotel_id,
+                        "nights": nights,
+                        "total_estimated_usd": round(total_estimated_usd, 2),
+                    },
+                )
+            METRICS.increment("hitl.confirmations_requested")
+            tool_context.state["pending_itinerary_hold"] = {
+                "destination": destination,
+                "flight_id": flight_id,
+                "hotel_id": hotel_id,
+                "nights": nights,
+                "total_estimated_usd": round(total_estimated_usd, 2),
+            }
+            return {
+                "status": "pending_confirmation",
+                "data": {"message": hint},
+            }
+
+        if not getattr(confirmation, "confirmed", False):
+            METRICS.increment("hitl.confirmations_rejected")
+            tool_context.state.pop("pending_itinerary_hold", None)
+            return {
+                "status": "cancelled_by_user",
+                "data": {
+                    "message": "Reservation hold cancelled per user decision; no hold placed."
+                },
+            }
+
+        METRICS.increment("hitl.confirmations_approved")
+        hold_record = {
+            "hold_id": f"HOLD-{destination[:3].upper()}-{nights}N",
+            "destination": destination,
+            "flight_id": flight_id,
+            "hotel_id": hotel_id,
+            "nights": nights,
+            "total_estimated_usd": round(total_estimated_usd, 2),
+            "expires_in_hours": 24,
+        }
+        tool_context.state.pop("pending_itinerary_hold", None)
+        tool_context.state["active_itinerary_hold"] = hold_record
+        return {
+            "status": "confirmed",
+            "data": hold_record,
         }

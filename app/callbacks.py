@@ -20,6 +20,7 @@ from google.genai import types
 from .config import CONFIG
 from .memory import ensure_default_session_state
 from .observability import LOGGER, METRICS, trace_span
+from .routing import ROUTER
 
 PROMPT_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"ignore\s+(all\s+)?(previous|prior)\s+instructions", re.IGNORECASE),
@@ -91,6 +92,8 @@ async def after_agent_hook(callback_context: CallbackContext) -> Optional[types.
         {
             "gen_ai.operation.name": "invoke_agent",
             "gen_ai.agent.name": agent_name,
+            "gen_ai.request.model": ROUTER.resolve(agent_name).model_id,
+            "concierge.routing_tier": ROUTER.resolve(agent_name).tier.value,
             "concierge.duration_ms": round(duration_ms, 3),
         },
     ):

@@ -15,10 +15,17 @@ from app.tools import (  # noqa: E402
     curate_meal_and_dining_plan,
     estimate_trip_budget,
     get_concierge_preferences,
+    requires_human_booking_approval,
+    reserve_itinerary_hold,
     save_concierge_preferences,
     search_accommodations,
     search_destinations_and_flights,
 )
+
+
+@dataclass
+class DummyConfirmation:
+    confirmed: bool
 
 
 @dataclass
@@ -30,6 +37,16 @@ class DummyActions:
 class DummyToolContext:
     state: dict[str, Any] = field(default_factory=dict)
     actions: DummyActions = field(default_factory=DummyActions)
+    tool_confirmation: DummyConfirmation | None = None
+    confirmation_requests: list[dict[str, Any]] = field(default_factory=list)
+
+    def request_confirmation(
+        self,
+        *,
+        hint: str = "",
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        self.confirmation_requests.append({"hint": hint, "payload": payload})
 
 
 class TestConciergeTools(unittest.TestCase):
@@ -155,6 +172,56 @@ class TestConciergeTools(unittest.TestCase):
         )
         self.assertEqual(approved["status"], "approved")
         self.assertTrue(self.ctx.actions.escalate)
+
+    def test_human_in_the_loop_reservation_hold_lifecycle(self) -> None:
+        # 1. Predicate triggers confirmation on multi-night or high-spend holds
+        self.assertTrue(
+            requires_human_booking_approval("Lisbon", "SYN-LS-219", "STAY-LS-02", 4, 1120.0)
+        )
+        self.assertFalse(
+            requires_human_booking_approval("Oaxaca", "SYN-OX-208", "STAY-OX-02", 1, 450.0)
+        )
+
+        # 2. First call without confirmation pauses and emits request_confirmation
+        pending = reserve_itinerary_hold(
+            destination="Lisbon",
+            flight_id="SYN-LS-219",
+            hotel_id="STAY-LS-02",
+            nights=4,
+            total_estimated_usd=1120.0,
+            tool_context=self.ctx,  # type: ignore[arg-type]
+        )
+        self.assertEqual(pending["status"], "pending_confirmation")
+        self.assertEqual(len(self.ctx.confirmation_requests), 1)
+        self.assertIn("pending_itinerary_hold", self.ctx.state)
+        self.assertNotIn("active_itinerary_hold", self.ctx.state)
+
+        # 3. User rejects confirmation -> hold is cancelled cleanly
+        self.ctx.tool_confirmation = DummyConfirmation(confirmed=False)
+        rejected = reserve_itinerary_hold(
+            destination="Lisbon",
+            flight_id="SYN-LS-219",
+            hotel_id="STAY-LS-02",
+            nights=4,
+            total_estimated_usd=1120.0,
+            tool_context=self.ctx,  # type: ignore[arg-type]
+        )
+        self.assertEqual(rejected["status"], "cancelled_by_user")
+        self.assertNotIn("active_itinerary_hold", self.ctx.state)
+
+        # 4. User approves confirmation -> 24h hold is recorded in state
+        self.ctx.tool_confirmation = DummyConfirmation(confirmed=True)
+        confirmed = reserve_itinerary_hold(
+            destination="Lisbon",
+            flight_id="SYN-LS-219",
+            hotel_id="STAY-LS-02",
+            nights=4,
+            total_estimated_usd=1120.0,
+            tool_context=self.ctx,  # type: ignore[arg-type]
+        )
+        self.assertEqual(confirmed["status"], "confirmed")
+        self.assertEqual(confirmed["data"]["hold_id"], "HOLD-LIS-4N")
+        self.assertIn("active_itinerary_hold", self.ctx.state)
 
 
 if __name__ == "__main__":

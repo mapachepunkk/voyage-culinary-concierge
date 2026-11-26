@@ -30,13 +30,19 @@ flowchart LR
 - **Automatic dietary merging**: `curate_meal_and_dining_plan` merges explicit `dietary_restrictions` arguments with `state["user:dietary_restrictions"]`, so saved restrictions still apply even if the user doesn't repeat them every turn.
 - **Context window cap**: `before_model_guardrail` trims `llm_request.contents` once history passes `MAX_CONTEXT_MESSAGES`, keeping the initial user prompt plus the most recent turns.
 
-## 3. Orchestration Flow (`app/agent.py`)
+## 3. Orchestration, Strategic Model Routing & HITL (`app/agent.py`, `app/routing.py`)
 
-1. **Root router (`voyage_culinary_concierge`)**: Handles preference updates, memory lookups, and standalone packing questions, or hands multi-day trip requests to `concierge_planning_pipeline` (`SequentialAgent`).
+1. **Strategic 3-tier model routing (`ModelRouter` in `app/routing.py`)**:
+   - `fast_utility` (`gemini-2.5-flash-lite`): Assigned to `packing_prep_specialist` and `concierge_presenter`, which turn structured inputs into concise checklists and markdown tables without needing expensive reasoning tokens.
+   - `tool_discovery` (`gemini-2.5-flash`): Assigned to `voyage_culinary_concierge`, `travel_logistics_researcher`, and `culinary_nutrition_researcher` for low-latency intent routing and parallel catalog tool calls.
+   - `deep_reasoning` (`gemini-2.5-pro`): Assigned to `itinerary_composer` and `budget_and_dietary_auditor` inside `LoopAgent`, where reconciling flight/lodging cost trade-offs against daily protein targets and an 8% buffer benefits from stronger multi-constraint reasoning.
 2. **Concurrent research (`parallel_discovery_crew`)**: `ParallelAgent` runs `travel_logistics_researcher` and `culinary_nutrition_researcher` at the same time since flights/hotels and local food options are independent lookups.
 3. **Budget audit loop (`itinerary_refinement_loop`)**: `LoopAgent` (`max_iterations=3`) pairs `itinerary_composer` with `budget_and_dietary_auditor`:
    - `estimate_trip_budget` computes `flight + lodging + meals + activities + 8% contingency` in Python and sets `state["budget_compliant"]`.
    - `approve_itinerary` checks `state["budget_compliant"]` in code before setting `tool_context.actions.escalate = True` to exit the loop.
+4. **Human-in-the-Loop confirmation (`reserve_itinerary_hold`)**:
+   - Wrapped with `FunctionTool(reserve_itinerary_hold, require_confirmation=requires_human_booking_approval)` and paired with `App(..., resumability_config=ResumabilityConfig(is_resumable=True))`.
+   - Inside the tool, when `tool_context.tool_confirmation` is absent, `tool_context.request_confirmation(hint=..., payload=...)` pauses execution until the user explicitly confirms or cancels the 24-hour reservation hold.
 
 ## 4. Observability (`app/observability.py`)
 

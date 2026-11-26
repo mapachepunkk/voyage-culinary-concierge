@@ -14,6 +14,7 @@ Single-prompt chat responses often drop nutrition constraints after a few turns 
 2. Research flights + kitchenette stays and high-protein vegetarian meal/grocery plans in parallel (`ParallelAgent`).
 3. Draft an itinerary and verify the total cost in Python with an 8% contingency buffer, looping up to 3 times to switch to saver flights/stays if over budget without sacrificing daily protein goals (`LoopAgent` + `actions.escalate`).
 4. Present the verified schedule, daily protein estimates, budget breakdown, and a short packing + portable protein snack list (`AgentTool`).
+5. Gate any 24-hour itinerary hold behind an explicit **Human-in-the-Loop (HITL)** confirmation hook (`FunctionTool(require_confirmation=...)` + `tool_context.request_confirmation()` + `ResumabilityConfig(is_resumable=True)`).
 
 ## Architecture
 
@@ -22,7 +23,8 @@ flowchart TD
     User(["User message"]) --> Guard["before_model_guardrail\nPrompt injection, PII check & context trim"]
     Guard --> Root["voyage_culinary_concierge (LlmAgent)\nPreference tools + load_memory"]
 
-    Root -- "Packing / snack prep" --> PackTool["AgentTool: packing_prep_specialist"]
+    Root -- "Packing / snack prep" --> PackTool["AgentTool: packing_prep_specialist\n(gemini-2.5-flash-lite)"]
+    Root -- "Place 24h hold" --> HITL["FunctionTool: reserve_itinerary_hold\nHITL require_confirmation + request_confirmation"]
     Root -- "Plan a trip" --> Seq["concierge_planning_pipeline (SequentialAgent)"]
 
     subgraph Stage1 ["1. parallel_discovery_crew (ParallelAgent)"]
@@ -49,7 +51,11 @@ flowchart TD
 
 - **Tools & HTTP Interface** (`app/tools.py`, `app/server.py`): 7 typed Python function tools returning `{status, data, error_message}` dicts (including daily protein gram calculations across local meals and kitchenette groceries), `packing_prep_specialist` wrapped via `AgentTool`, and a FastAPI server (`get_fast_api_app`) exposing `/healthz`, `/readyz`, and `/metrics`.
 - **State & Memory** (`app/memory.py`, `app/callbacks.py`): Tracks `user:dietary_restrictions`, `user:daily_protein_goal_g`, `user:home_airport`, and `user:max_trip_budget_usd`, `temp:*` timing state, `output_key` handoffs between sub-agents, `load_memory`, and automatic `add_session_to_memory()` persistence. Supports `InMemorySessionService` by default or SQLite/DB via `SESSION_SERVICE_URI`.
-- **Orchestration & Guardrails** (`app/agent.py`, `app/callbacks.py`): Combines `LlmAgent`, `SequentialAgent`, `ParallelAgent`, and `LoopAgent` (exiting early via `tool_context.actions.escalate = True` once `estimate_trip_budget` passes). Pre-model and pre-tool callbacks block prompt-injection phrases, card/SSN patterns, and invalid negative budgets.
+- **Orchestration, Model Routing & HITL** (`app/agent.py`, `app/routing.py`, `app/callbacks.py`):
+  - **Multi-agent workflow**: Combines `LlmAgent`, `SequentialAgent`, `ParallelAgent`, and `LoopAgent` (exiting early via `tool_context.actions.escalate = True` once `estimate_trip_budget` passes).
+  - **Strategic 3-tier model routing** (`app/routing.py`): Routes checklist/markdown formatting (`packing_prep_specialist`, `concierge_presenter`) to `gemini-2.5-flash-lite`, front-door routing and parallel tool calls (`voyage_culinary_concierge`, `travel_logistics_researcher`, `culinary_nutrition_researcher`) to `gemini-2.5-flash`, and multi-constraint synthesis + budget/macro auditing (`itinerary_composer`, `budget_and_dietary_auditor`) to `gemini-2.5-pro`.
+  - **Human-in-the-Loop confirmation**: `reserve_itinerary_hold` is wrapped with `FunctionTool(..., require_confirmation=requires_human_booking_approval)`, calls `tool_context.request_confirmation()`, and runs inside an ADK `App` configured with `ResumabilityConfig(is_resumable=True)`.
+  - **Guardrails**: Pre-model and pre-tool callbacks block prompt-injection phrases, card/SSN patterns, and invalid negative budgets.
 - **Observability** (`app/observability.py`): OpenTelemetry `SdkTracerProvider` (with optional OTLP gRPC export), JSON logs correlated with `trace_id` and `span_id`, ADK `LoggingPlugin`, and live latency/counter snapshots on `GET /metrics`.
 - **Deployment & CI/CD** (`Dockerfile`, `.github/workflows/`, `deployment/`): Two-stage non-root `Dockerfile`, GitHub Actions CI (Ruff, credential hygiene check, pytest, eval schema validation, Docker build), keyless Workload Identity Federation CD workflow, Cloud Build config, and Terraform for Cloud Run v2 + Artifact Registry.
 
