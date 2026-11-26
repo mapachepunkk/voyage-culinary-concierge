@@ -1,0 +1,77 @@
+{
+  "eval_set_id": "voyage_culinary_concierge_golden_eval",
+  "name": "Voyage & Culinary Concierge Trajectory Suite",
+  "description": "Checks vegetarian + high-protein preference persistence and profile lookup.",
+  "eval_cases": [
+    {
+      "eval_id": "save_vegetarian_protein_preferences",
+      "conversation": [
+        {
+          "invocation_id": "turn-1",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Please save my preferences: I am vegetarian on a high-protein diet targeting 110g of protein per day, prefer a relaxed pace, fly out of SFO, and keep trips under $1800."
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Saved your vegetarian high-protein profile (110g/day target), relaxed pace, SFO home airport, and $1,800 budget limit."
+              }
+            ]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "save_concierge_preferences",
+                "args": {
+                  "dietary_restrictions": ["vegetarian", "high-protein"],
+                  "daily_protein_goal_g": 110,
+                  "preferred_pace": "relaxed",
+                  "home_airport": "SFO",
+                  "max_trip_budget_usd": 1800.0
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "recall_saved_preferences",
+      "conversation": [
+        {
+          "invocation_id": "turn-1",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "What nutrition and travel preferences do you currently have saved for me, and which cities are in your catalog?"
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Here are your saved nutrition and travel preferences, along with our catalog destinations: Kyoto, Lisbon, and Oaxaca."
+              }
+            ]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "get_concierge_preferences",
+                "args": {}
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
